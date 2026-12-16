@@ -554,6 +554,14 @@ const fmtDateShort = (iso) => {
   return d.toLocaleDateString('en-AU', { day: '2-digit', month: 'short', year: '2-digit' });
 };
 
+// Short numeric date for chart x-axis ticks (no letters, no year — year dividers handle year context)
+const fmtDateAxis = (iso) => {
+  const d = new Date(iso);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}`;
+};
+
 const ALL_TESTS = Object.entries(PANELS).flatMap(([panelKey, panel]) =>
   panel.tests.map(t => ({ ...t, panelKey, panelLabel: panel.label }))
 );
@@ -737,7 +745,7 @@ function LabTracker() {
   const [radiology, setRadiologyState] = useState(loadRadiology);
   const [view, setView] = useState(() => {
     const s = loadSettings();
-    return ['dashboard', 'watchlist', 'trends', 'history', 'imaging'].includes(s.defaultTab) ? s.defaultTab : 'dashboard';
+    return ['dashboard', 'trends', 'insights', 'history', 'imaging'].includes(s.defaultTab) ? s.defaultTab : 'dashboard';
   });
   const [selectedTest, setSelectedTest] = useState(null);
 
@@ -964,11 +972,8 @@ function LabTracker() {
           <Trends allResults={allResults} activeTests={activeTests} selectedTest={selectedTest} onSelectTest={setSelectedTest} settings={settings} events={events} />
         )}
         {view === 'history' && <History entries={entries} onDelete={deleteEntry} settings={settings} />}
-        {view === 'watchlist' && (
-          <Watchlist
-            watchlist={watchlist} setWatchlist={setWatchlist}
-            allResults={allResults} activeTests={activeTests}
-            settings={settings}
+        {view === 'insights' && (
+          <Insights allResults={allResults} activeTests={activeTests}
             onSelectTest={(key) => { setSelectedTest(key); setView('trends'); }} />
         )}
         {view === 'imaging' && (
@@ -988,8 +993,8 @@ function LabTracker() {
         style={{ bottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}>
         {[
           { id: 'dashboard', label: 'Dash', icon: 'activity' },
-          { id: 'watchlist', label: 'Pins', icon: 'star' },
           { id: 'trends', label: 'Trends', icon: 'trending-up' },
+          { id: 'insights', label: 'Insights', icon: 'line-chart' },
           { id: 'imaging', label: 'Scans', icon: 'scan-line' },
           { id: 'history', label: 'Log', icon: 'calendar' },
         ].map(tab => {
@@ -1119,6 +1124,16 @@ function Dashboard({ activeTests, allResults, entries, watchlist, setWatchlist, 
         </div>
       )}
 
+      {/* Watchlist pins — merged in from the old Watchlist tab (full-width expanded cards) */}
+      <WatchlistStrip
+        watchlist={watchlist} setWatchlist={setWatchlist}
+        testIndex={testIndex}
+        allTestKeys={allTestKeys}
+        onSelectTest={onSelectTest}
+        showDelta={settings?.showDeltas !== false}
+        hideHeader={true}
+      />
+
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
         <StatCard label="Collections" value={entries.length} accent="stone" />
         <StatCard label="Tests Tracked" value={activeTests.length} accent="stone" />
@@ -1130,6 +1145,9 @@ function Dashboard({ activeTests, allResults, entries, watchlist, setWatchlist, 
           return d.toLocaleDateString('en-AU', { day: '2-digit', month: 'short', year: '2-digit' });
         })()} accent="stone" small />
       </div>
+
+      <MonthlyDigest allResults={allResults} entries={entries} />
+      <FlareRiskIndicator allResults={allResults} testIndex={testIndex} />
 
       {/* Custom Groups — keep the order the user picked them in */}
       {customGroups.map(group => {
@@ -1199,6 +1217,86 @@ function Dashboard({ activeTests, allResults, entries, watchlist, setWatchlist, 
 }
 
 // ─── Watchlist view (dedicated tab) ────────────────────────────────────
+// ─── Insights tab — landing page for analytics tools ───────────────────
+function Insights({ allResults, activeTests, onSelectTest }) {
+  const [open, setOpen] = useState(null);  // 'heatmap' | 'correlate' | 'overlay' | null
+
+  // Rebuild testIndex locally since Insights isn't nested in Trends
+  const testIndex = useMemo(() => {
+    const idx = {};
+    activeTests.forEach(t => {
+      idx[t.testKey] = {
+        test: t.test,
+        result: t,
+        history: allResults.filter(r => r.testKey === t.testKey)
+      };
+    });
+    return idx;
+  }, [activeTests, allResults]);
+
+  const cards = [
+    {
+      id: 'heatmap',
+      title: 'Heatmap',
+      desc: 'Every test × every collection, colour-coded by status. Find gaps and patterns across your whole history at once.',
+      icon: 'grid-3x3',
+    },
+    {
+      id: 'correlate',
+      title: 'Correlate',
+      desc: 'Pair any two numeric tests and see their Pearson correlation. Validate clinical hunches — does your CRP track your calprotectin?',
+      icon: 'scatter-chart',
+    },
+    {
+      id: 'overlay',
+      title: 'Overlay',
+      desc: 'Plot up to 4 tests on a shared timeline, normalised to reference-range %. See if markers are moving together.',
+      icon: 'layers',
+    },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-baseline justify-between">
+        <h1 className="text-3xl font-bold font-serif-display">Insights</h1>
+        <span className="text-[10px] font-mono-tag uppercase tracking-wider text-stone-400">
+          Cross-test analysis tools
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {cards.map(c => (
+          <button key={c.id} onClick={() => setOpen(c.id)}
+            className="bg-white border border-stone-200 rounded-xl p-4 text-left hover:shadow-md transition">
+            <div className="flex items-center gap-2 mb-2">
+              <Icon name={c.icon} className="w-5 h-5 text-stone-700" />
+              <div className="text-lg font-semibold font-serif-display">{c.title}</div>
+            </div>
+            <div className="text-xs text-stone-600 leading-relaxed">{c.desc}</div>
+            <div className="mt-3 text-[10px] font-mono-tag uppercase tracking-wider text-stone-400">
+              Open →
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {open === 'heatmap' && (
+        <Heatmap allResults={allResults} activeTests={activeTests}
+          onSelectTest={(k) => { setOpen(null); if (onSelectTest) onSelectTest(k); }}
+          onClose={() => setOpen(null)} />
+      )}
+      {open === 'correlate' && (
+        <CorrelationView allResults={allResults} testIndex={testIndex}
+          onClose={() => setOpen(null)} />
+      )}
+      {open === 'overlay' && (
+        <OverlayChart allResults={allResults} activeTests={activeTests} testIndex={testIndex}
+          onClose={() => setOpen(null)} />
+      )}
+    </div>
+  );
+}
+
 function Watchlist({ watchlist, setWatchlist, allResults, activeTests, settings, onSelectTest }) {
   // Build testIndex the same shape MiniChart expects
   const testIndex = useMemo(() => {
@@ -1394,6 +1492,29 @@ function MiniChart({ test, result, history, onClick, showDelta = true, expanded 
   // Delta vs previous result
   const delta = showDelta ? computeDelta(test, history) : null;
 
+  // Days-since-last-abnormal (only meaningful for non-text tests)
+  const sinceAbnormal = (() => {
+    if (!history || !history.length || test.textValue) return null;
+    const sorted = [...history].sort((a, b) => new Date(b.date) - new Date(a.date));
+    const currAbnormal = sorted[0]?.status && sorted[0].status !== 'normal';
+    if (currAbnormal) {
+      // How long has it been abnormal? Walk backward until we find the last normal one
+      let start = sorted[0].date;
+      for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i].status === 'normal') break;
+        start = sorted[i].date;
+      }
+      const days = Math.max(0, Math.round((Date.now() - new Date(start).getTime()) / 86400000));
+      return { currentStatus: 'abnormal', days };
+    } else {
+      // Normal now — how long since the last abnormal?
+      const lastAbnormal = sorted.find(h => h.status && h.status !== 'normal');
+      if (!lastAbnormal) return { currentStatus: 'never_abnormal' };
+      const days = Math.round((Date.now() - new Date(lastAbnormal.date).getTime()) / 86400000);
+      return { currentStatus: 'normal', days };
+    }
+  })();
+
   if (expanded) {
     // Full-width expanded view used by the Watchlist tab
     return (
@@ -1438,8 +1559,17 @@ function MiniChart({ test, result, history, onClick, showDelta = true, expanded 
             )}
           </div>
         )}
-        <div className="text-[10px] font-mono-tag text-stone-400 mt-2">
-          {test.textValue ? 'Text value' : `Ref: ${test.low ?? '—'}–${test.high ?? '—'}`} · {history.length} result{history.length === 1 ? '' : 's'}
+        <div className="text-[10px] font-mono-tag text-stone-400 mt-2 flex justify-between">
+          <span>{test.textValue ? 'Text value' : `Ref: ${test.low ?? '—'}–${test.high ?? '—'}`} · {history.length} result{history.length === 1 ? '' : 's'}</span>
+          {sinceAbnormal && sinceAbnormal.currentStatus === 'normal' && (
+            <span className="text-emerald-700">Normal for {sinceAbnormal.days}d</span>
+          )}
+          {sinceAbnormal && sinceAbnormal.currentStatus === 'abnormal' && (
+            <span className="text-amber-700">Abnormal for {sinceAbnormal.days}d</span>
+          )}
+          {sinceAbnormal && sinceAbnormal.currentStatus === 'never_abnormal' && (
+            <span className="text-emerald-700">Never abnormal</span>
+          )}
         </div>
       </button>
     );
@@ -1523,7 +1653,7 @@ function OverlayChart({ allResults, activeTests, testIndex, onClose }) {
       const t = findTest(key);
       if (!t) return;
       allResults.filter(r => r.testKey === key).forEach(r => {
-        if (!dateMap[r.date]) dateMap[r.date] = { date: r.date, dateLabel: fmtDateShort(r.date) };
+        if (!dateMap[r.date]) dateMap[r.date] = { date: r.date, dateLabel: fmtDateAxis(r.date) };
         const norm = normalise(t, r.value);
         if (norm != null) dateMap[r.date][key] = norm;
         // Also stash the raw value for the tooltip
@@ -1890,7 +2020,7 @@ function CorrelationView({ allResults, testIndex, onClose }) {
 
 function GroupDetailChart({ test, history, latest, labColours, onClick }) {
   const chartData = [...history].reverse().map(h => ({
-    date: h.date, dateLabel: fmtDateShort(h.date), value: h.value, status: h.status, lab: h.lab || 'Unspecified'
+    date: h.date, dateLabel: fmtDateAxis(h.date), value: h.value, status: h.status, lab: h.lab || 'Unspecified'
   }));
   const statusBorder = {
     normal: 'border-stone-200',
@@ -2023,6 +2153,159 @@ function GroupEditor({ group, allTestKeys, testIndex, onSave, onCancel }) {
             Save Group
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Monthly digest ────────────────────────────────────────────────────
+// Summary card: what happened in the last 30 days.
+function MonthlyDigest({ allResults, entries }) {
+  const digest = useMemo(() => {
+    const cutoff = Date.now() - 30 * 86400000;
+    const recentEntries = entries.filter(e => new Date(e.date).getTime() >= cutoff);
+    const recentResults = allResults.filter(r => new Date(r.date).getTime() >= cutoff);
+    if (!recentResults.length) return null;
+
+    const abnormal = recentResults.filter(r => r.status && r.status !== 'normal');
+
+    // For each test with ≥2 recent results, report min-max and direction
+    const byKey = {};
+    recentResults.forEach(r => { (byKey[r.testKey] = byKey[r.testKey] || []).push(r); });
+    const highlights = Object.entries(byKey)
+      .filter(([k, arr]) => arr.length >= 2 && !arr[0].test.qualitative && !arr[0].test.textValue)
+      .map(([k, arr]) => {
+        const sorted = [...arr].sort((a, b) => new Date(a.date) - new Date(b.date));
+        const vals = sorted.map(r => parseFloat(r.value)).filter(v => !isNaN(v));
+        if (vals.length < 2) return null;
+        const min = Math.min(...vals), max = Math.max(...vals);
+        const first = vals[0], last = vals[vals.length - 1];
+        const delta = last - first;
+        const name = arr[0].test.name;
+        const unit = arr[0].test.unit;
+        let direction = 'stable';
+        if (max - min < Math.abs(first) * 0.03 || max - min === 0) direction = 'stable';
+        else if (delta > 0) direction = 'up';
+        else if (delta < 0) direction = 'down';
+        return { key: k, name, unit, min, max, direction, count: vals.length };
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 4);
+
+    return {
+      collections: recentEntries.length,
+      results: recentResults.length,
+      abnormal: abnormal.length,
+      highlights,
+    };
+  }, [allResults, entries]);
+
+  if (!digest || digest.collections === 0) return null;
+
+  return (
+    <div className="bg-white border border-stone-200 rounded-xl p-4">
+      <div className="flex items-baseline justify-between mb-2">
+        <h2 className="text-xs uppercase tracking-widest font-mono-tag text-stone-500">Last 30 days</h2>
+        <span className="text-[10px] font-mono-tag text-stone-400 uppercase tracking-wider">
+          {digest.collections} collection{digest.collections === 1 ? '' : 's'} · {digest.results} result{digest.results === 1 ? '' : 's'} · {digest.abnormal} flagged
+        </span>
+      </div>
+      {digest.highlights.length === 0 ? (
+        <div className="text-xs text-stone-500">Not enough repeat tests to summarise trends yet.</div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-sm">
+          {digest.highlights.map(h => {
+            const arrow = h.direction === 'up' ? '↑' : h.direction === 'down' ? '↓' : '→';
+            const colour = h.direction === 'stable' ? 'text-stone-500' : h.direction === 'up' ? 'text-amber-600' : 'text-blue-600';
+            const precision = Math.abs(h.max) >= 100 ? 0 : Math.abs(h.max) >= 10 ? 1 : 2;
+            return (
+              <div key={h.key} className="flex items-baseline gap-2 py-0.5">
+                <span className={`font-mono-tag text-xs w-4 ${colour}`}>{arrow}</span>
+                <span className="font-medium truncate flex-1">{h.name}</span>
+                <span className="text-xs tabular-nums font-serif-display">
+                  {h.min.toFixed(precision)}–{h.max.toFixed(precision)}
+                </span>
+                {h.unit && <span className="text-[10px] font-mono-tag text-stone-400">{h.unit}</span>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Flare-risk composite score ────────────────────────────────────────
+// Combines personal-baseline z-scores from CRP, faecal calprotectin,
+// Hb (inverted) and platelets into a single indicator. Opinionated.
+function FlareRiskIndicator({ allResults, testIndex }) {
+  const flareMarkers = [
+    { key: 'crp', direction: 1 },
+    { key: 'fcal', direction: 1 },
+    { key: 'plt', direction: 1 },
+    { key: 'hb', direction: -1 },     // inverted: low Hb = worse
+  ];
+
+  const risk = useMemo(() => {
+    const components = [];
+    for (const m of flareMarkers) {
+      if (!testIndex[m.key]) continue;
+      const history = allResults.filter(r => r.testKey === m.key);
+      if (history.length < 4) continue;
+      const chrono = [...history].sort((a, b) => new Date(a.date) - new Date(b.date));
+      const latest = chrono[chrono.length - 1];
+      const priors = chrono.slice(0, -1).map(r => parseFloat(r.value)).filter(v => !isNaN(v));
+      if (priors.length < 3) continue;
+      const mean = priors.reduce((a, b) => a + b, 0) / priors.length;
+      const variance = priors.reduce((a, b) => a + (b - mean) ** 2, 0) / priors.length;
+      const sd = Math.sqrt(variance);
+      if (sd === 0) continue;
+      const z = (parseFloat(latest.value) - mean) / sd;
+      components.push({
+        key: m.key,
+        name: testIndex[m.key].test.name,
+        z,
+        signed: z * m.direction,     // worsening-direction z-score
+        latest: latest.value,
+      });
+    }
+    if (components.length < 2) return null;
+    const score = components.reduce((a, c) => a + c.signed, 0) / components.length;
+    let band = 'calm', colour = 'emerald';
+    if (score >= 1.5) { band = 'active'; colour = 'red'; }
+    else if (score >= 0.5) { band = 'elevated'; colour = 'amber'; }
+    return { score, band, colour, components };
+  }, [allResults, testIndex]);
+
+  if (!risk) return null;
+
+  const bgClass = { emerald: 'bg-emerald-50 border-emerald-200', amber: 'bg-amber-50 border-amber-200', red: 'bg-red-50 border-red-200' }[risk.colour];
+  const textClass = { emerald: 'text-emerald-800', amber: 'text-amber-800', red: 'text-red-800' }[risk.colour];
+
+  return (
+    <div className={`border rounded-xl p-4 ${bgClass}`}>
+      <div className="flex items-baseline justify-between mb-2">
+        <h2 className={`text-xs uppercase tracking-widest font-mono-tag ${textClass}`}>Flare-risk composite</h2>
+        <span className={`text-[10px] font-mono-tag uppercase tracking-wider ${textClass}`}>
+          z-score average of CRP, calprotectin, platelets, Hb (inverted)
+        </span>
+      </div>
+      <div className="flex items-baseline gap-3">
+        <div className={`text-3xl font-bold font-serif-display tabular-nums ${textClass}`}>
+          {risk.score > 0 ? '+' : ''}{risk.score.toFixed(2)}
+        </div>
+        <div className={`text-sm font-medium uppercase ${textClass}`}>{risk.band}</div>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono-tag text-stone-600">
+        {risk.components.map(c => (
+          <span key={c.key}>
+            {c.name}: <span className="tabular-nums">{c.signed > 0 ? '+' : ''}{c.signed.toFixed(2)}σ</span>
+          </span>
+        ))}
+      </div>
+      <div className="mt-2 text-[10px] font-mono-tag uppercase tracking-wider text-stone-500">
+        Interpretive only · not a clinical score · you built the thresholds
       </div>
     </div>
   );
@@ -2297,9 +2580,7 @@ function Trends({ allResults, activeTests, selectedTest, onSelectTest, settings,
   const [expandedPanels, setExpandedPanels] = useState({});
   const [showLegend, setShowLegend] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState(null);
-  const [overlayOpen, setOverlayOpen] = useState(false);
-  const [heatmapOpen, setHeatmapOpen] = useState(false);
-  const [correlateOpen, setCorrelateOpen] = useState(false);
+  const [showMovingAvg, setShowMovingAvg] = useState(false);
   const current = selectedTest;  // only set when user explicitly picks a test
   const test = current ? findTest(current) : null;
 
@@ -2307,7 +2588,7 @@ function Trends({ allResults, activeTests, selectedTest, onSelectTest, settings,
     if (!current) return [];
     return allResults.filter(r => r.testKey === current)
       .sort((a, b) => new Date(a.date) - new Date(b.date))
-      .map(r => ({ date: r.date, dateLabel: fmtDateShort(r.date), value: r.value, status: r.status, lab: r.lab || 'Unspecified' }));
+      .map(r => ({ date: r.date, dateLabel: fmtDateAxis(r.date), value: r.value, status: r.status, lab: r.lab || 'Unspecified' }));
   }, [current, allResults]);
 
   // Analytics: trajectory (linear fit across the whole series, projected forward)
@@ -2360,6 +2641,32 @@ function Trends({ allResults, activeTests, selectedTest, onSelectTest, settings,
 
   const tir = useMemo(() => timeInRange(series, test, 365), [series, test]);
   const reversal = useMemo(() => detectReversal(series, 3), [series]);
+
+  // Simple moving average (window=3) across the series — recalculated when the toggle is on
+  const movingAvg = useMemo(() => {
+    if (!series.length || series.length < 3) return null;
+    if (test?.qualitative || test?.textValue) return null;
+    const window = 3;
+    const values = series.map(s => parseFloat(s.value)).filter(v => !isNaN(v));
+    if (values.length < window) return null;
+    return series.map((s, i) => {
+      const start = Math.max(0, i - window + 1);
+      const slice = series.slice(start, i + 1).map(x => parseFloat(x.value)).filter(v => !isNaN(v));
+      if (!slice.length) return null;
+      return slice.reduce((a, b) => a + b, 0) / slice.length;
+    });
+  }, [series, test]);
+
+  // Residual: how far is the latest value from what the trajectory predicts?
+  const residual = useMemo(() => {
+    if (!trajectory || !series.length) return null;
+    const last = series[series.length - 1];
+    const actual = parseFloat(last.value);
+    const predicted = trajectory.fit.intercept + trajectory.fit.slope * dateToDays(last.date);
+    if (isNaN(actual) || isNaN(predicted)) return null;
+    const diff = actual - predicted;
+    return { diff, actual, predicted };
+  }, [trajectory, series]);
 
   // Events that fall within the series date window, mapped to the nearest series date-label
   // (required because the chart uses a category x-axis, not a time axis)
@@ -2511,7 +2818,7 @@ function Trends({ allResults, activeTests, selectedTest, onSelectTest, settings,
   if (!current) {
     return (
       <div className="space-y-3">
-        <div className="bg-white border border-stone-200 rounded-xl p-3 space-y-2">
+        <div className="bg-white border border-stone-200 rounded-xl p-3">
           <div className="relative">
             <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-stone-400">
               <Icon name="search" className="w-4 h-4" />
@@ -2519,35 +2826,7 @@ function Trends({ allResults, activeTests, selectedTest, onSelectTest, settings,
             <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search tests…"
               className="w-full pl-9 pr-3 py-2 bg-stone-50 border border-stone-200 rounded-lg text-sm focus:outline-none focus:border-stone-900" />
           </div>
-          <div className="flex gap-2 flex-wrap">
-            <button onClick={() => setOverlayOpen(true)}
-              className="flex-1 px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono-tag uppercase tracking-wider text-stone-700 hover:text-stone-900 hover:bg-stone-50 flex items-center justify-center gap-1.5 whitespace-nowrap">
-              <Icon name="layers" className="w-3.5 h-3.5" /> Overlay
-            </button>
-            <button onClick={() => setHeatmapOpen(true)}
-              className="flex-1 px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono-tag uppercase tracking-wider text-stone-700 hover:text-stone-900 hover:bg-stone-50 flex items-center justify-center gap-1.5 whitespace-nowrap">
-              <Icon name="grid-3x3" className="w-3.5 h-3.5" /> Heatmap
-            </button>
-            <button onClick={() => setCorrelateOpen(true)}
-              className="flex-1 px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono-tag uppercase tracking-wider text-stone-700 hover:text-stone-900 hover:bg-stone-50 flex items-center justify-center gap-1.5 whitespace-nowrap">
-              <Icon name="scatter-chart" className="w-3.5 h-3.5" /> Correlate
-            </button>
-          </div>
         </div>
-
-        {overlayOpen && (
-          <OverlayChart allResults={allResults} activeTests={activeTests} testIndex={testIndex}
-            onClose={() => setOverlayOpen(false)} />
-        )}
-        {heatmapOpen && (
-          <Heatmap allResults={allResults} activeTests={activeTests}
-            onSelectTest={(k) => { setHeatmapOpen(false); onSelectTest(k); }}
-            onClose={() => setHeatmapOpen(false)} />
-        )}
-        {correlateOpen && (
-          <CorrelationView allResults={allResults} testIndex={testIndex}
-            onClose={() => setCorrelateOpen(false)} />
-        )}
 
         {Object.entries(filteredByPanel).sort((a, b) => (PANEL_ORDER[a[0]] ?? 1e9) - (PANEL_ORDER[b[0]] ?? 1e9)).map(([panel, keys]) => {
           const isExpanded = expandedPanels[panel] || !!search.trim();
@@ -2648,6 +2927,23 @@ function Trends({ allResults, activeTests, selectedTest, onSelectTest, settings,
                     <span className="font-semibold">{reversal.direction === 'now_rising' ? 'now rising' : 'now falling'}</span>
                   </div>
                 )}
+                {residual && (
+                  <div className="px-3 py-1.5 bg-stone-50 rounded-lg text-[11px] font-mono-tag">
+                    <span className="text-stone-400 uppercase tracking-wider">Vs trend</span>{' '}
+                    <span className={`font-semibold ${Math.abs(residual.diff) < 0.1 ? 'text-stone-600' : residual.diff > 0 ? 'text-amber-600' : 'text-blue-600'}`}>
+                      {residual.diff > 0 ? '+' : ''}{residual.diff.toFixed(Math.abs(residual.diff) >= 10 ? 1 : 2)}
+                    </span>
+                    <span className="text-stone-400"> · predicted {residual.predicted.toFixed(Math.abs(residual.predicted) >= 10 ? 1 : 2)}</span>
+                  </div>
+                )}
+                {movingAvg && (
+                  <button onClick={() => setShowMovingAvg(!showMovingAvg)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-mono-tag uppercase tracking-wider border transition ${
+                      showMovingAvg ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-500 border-stone-200 hover:border-stone-400'
+                    }`}>
+                    SMA(3) {showMovingAvg ? 'on' : 'off'}
+                  </button>
+                )}
               </div>
             )}
 
@@ -2669,7 +2965,11 @@ function Trends({ allResults, activeTests, selectedTest, onSelectTest, settings,
             ) : (
             <div className="h-72 -ml-4">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={trajectory ? series.map((s, i) => ({ ...s, trendValue: trajectory.fitted[i]?.trendValue })) : series} margin={{ top: 20, right: 16, bottom: 8, left: 16 }}>
+                <LineChart data={series.map((s, i) => ({
+                    ...s,
+                    trendValue: trajectory?.fitted[i]?.trendValue,
+                    smaValue: showMovingAvg ? movingAvg?.[i] : undefined,
+                  }))} margin={{ top: 20, right: 16, bottom: 8, left: 16 }}>
                   <CartesianGrid stroke="#e7e5e4" strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey="dateLabel" tick={{ fontSize: 10, fill: '#a8a29e', fontFamily: 'monospace' }}
                     axisLine={{ stroke: '#e7e5e4' }} tickLine={false} />
@@ -2732,6 +3032,10 @@ function Trends({ allResults, activeTests, selectedTest, onSelectTest, settings,
                   {trajectory && (
                     <Line type="linear" dataKey="trendValue" stroke="#d946ef" strokeWidth={1.5}
                       strokeDasharray="5 5" dot={false} isAnimationActive={false} />
+                  )}
+                  {showMovingAvg && movingAvg && (
+                    <Line type="monotone" dataKey="smaValue" stroke="#78716c" strokeWidth={1.5}
+                      strokeDasharray="2 3" dot={false} isAnimationActive={false} connectNulls />
                   )}
                   <Line type="monotone" dataKey="value" stroke={document.documentElement.classList.contains('dark') ? '#fafaf9' : '#1c1917'} strokeWidth={2}
                     isAnimationActive={false}
@@ -3147,8 +3451,8 @@ function Settings({ settings, onChange, onBack, onOpenEvents }) {
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {[
               { id: 'dashboard', label: 'Dashboard' },
-              { id: 'watchlist', label: 'Watchlist' },
               { id: 'trends', label: 'Trends' },
+              { id: 'insights', label: 'Insights' },
               { id: 'imaging', label: 'Scans' },
               { id: 'history', label: 'History' },
             ].map(opt => (
@@ -3365,7 +3669,7 @@ function Flares({ symptoms, setSymptoms, onBack }) {
   const chartData = [...symptoms]
     .sort((a, b) => new Date(a.date) - new Date(b.date))
     .map(s => ({
-      date: s.date, dateLabel: fmtDateShort(s.date),
+      date: s.date, dateLabel: fmtDateAxis(s.date),
       pain: parseFloat(s.pain) || 0,
       fatigue: parseFloat(s.fatigue) || 0,
       stool: parseFloat(s.stool_freq) || 0,
